@@ -5732,6 +5732,61 @@ func TestAuthorizationEncodedPercentCompile(t *testing.T) {
 	}
 }
 
+func TestAuthorizationRelativeMaskRuleCompile(t *testing.T) {
+	t.Parallel()
+
+	server := newAuthorizedCompileTestServer(t, map[string]string{
+		"authz": `package system.authz
+
+		default allow := false
+
+		allow if {
+			input.path == ["v1", "compile", "filters", "include"]
+			not startswith(input.body.options.maskRule, "data")
+		}
+		`,
+		"filters": authorizedCompileTestPolicies,
+		"secret":  authorizedCompileTestSecret,
+	})
+
+	tests := []struct {
+		maskRule   string
+		expCode    int
+		expContain string
+	}{
+		{maskRule: `masks`, expCode: http.StatusOK, expContain: `"masks":{"fruits"`},
+		{maskRule: `masks.fruits`, expCode: http.StatusOK, expContain: `"masks":{"supplier"`},
+		{maskRule: `masks[\"fruits\"]`, expCode: http.StatusOK, expContain: `"masks":{"supplier"`},
+		{maskRule: `data.secret.tokens`, expCode: http.StatusUnauthorized},
+		{maskRule: `masks[data.secret.tokens]`, expCode: http.StatusBadRequest},
+		{maskRule: `masks[object.get({true: \"fruits\"}, count(data.secret.tokens) > 0, \"\")]`, expCode: http.StatusBadRequest},
+		{maskRule: `masks[_]`, expCode: http.StatusBadRequest},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.maskRule, func(t *testing.T) {
+			body := `{"unknowns": ["input.fruits"], "options": {"maskRule": "` + tc.maskRule + `"}}`
+			req, err := http.NewRequest(http.MethodPost, "http://localhost:8182/v1/compile/filters/include", strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Accept", "application/vnd.opa.sql.postgresql+json")
+
+			recorder := httptest.NewRecorder()
+			server.Handler.ServeHTTP(recorder, req)
+			if recorder.Code != tc.expCode {
+				t.Fatalf("expected code %d but got %d: %s", tc.expCode, recorder.Code, recorder.Body)
+			}
+			if strings.Contains(recorder.Body.String(), "s3cr3t-admin-token") {
+				t.Fatalf("response exposes data.secret.tokens: %s", recorder.Body)
+			}
+			if tc.expContain != "" && !strings.Contains(recorder.Body.String(), tc.expContain) {
+				t.Fatalf("expected body to contain %s but got %s", tc.expContain, recorder.Body)
+			}
+		})
+	}
+}
+
 func TestAuthorizationUsesInterQueryCache(t *testing.T) {
 	t.Parallel()
 

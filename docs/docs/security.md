@@ -305,6 +305,9 @@ that means policies can restrict the request's `options`, for example
 `maskRule` is resolved against the package of `<path>` only after authorization,
 and an omitted one falls back to the policy's annotations.
 
+Compare `maskRule` for equality with the values you allow. A check on its prefix
+does not tell you which document it will resolve to.
+
 Restricting `/v1/data/<path>` does not restrict the Query and Compile APIs, which
 can evaluate any document. Authorization policies should allow those endpoints
 only where needed. For `GET /v1/query` the query text is in `input.params.q`,

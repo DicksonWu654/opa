@@ -514,6 +514,40 @@ func (s *Server) compileFiltersSchema(comp *ast.Compiler, path string, query ast
 	return nil
 }
 
+var errRelativeMaskRule = errors.New("a relative mask_rule must be a rule name, optionally followed by string keys")
+
+func relativeMaskRuleRef(pkg ast.Ref, maskRule string) (ast.Ref, error) {
+	term, err := ast.ParseTerm(maskRule)
+	if err != nil {
+		return nil, err
+	}
+
+	var rel ast.Ref
+	switch v := term.Value.(type) {
+	case ast.Var:
+		rel = ast.Ref{term}
+	case ast.Ref:
+		rel = v
+	default:
+		return nil, errRelativeMaskRule
+	}
+
+	head, ok := rel[0].Value.(ast.Var)
+	if !ok || len(pkg) == 0 {
+		return nil, errRelativeMaskRule
+	}
+	for _, t := range rel[1:] {
+		if _, ok := t.Value.(ast.String); !ok {
+			return nil, errRelativeMaskRule
+		}
+	}
+
+	ref := make(ast.Ref, 0, len(pkg)+len(rel))
+	ref = append(ref, pkg...)
+	ref = append(ref, ast.StringTerm(string(head)))
+	return append(ref, rel[1:]...), nil
+}
+
 func readInputCompileFiltersV1(comp *ast.Compiler, request CompileFiltersRequestV1, urlPath string, queryParserOptions ast.ParserOptions) (*CompileFiltersRequestV1, *compileFiltersRequest, *types.ErrorV1) {
 	var query ast.Body
 	var err error
@@ -559,13 +593,16 @@ func readInputCompileFiltersV1(comp *ast.Compiler, request CompileFiltersRequest
 
 	var maskRuleRef ast.Ref
 	if request.Options.MaskRule != "" {
-		maskPath := request.Options.MaskRule
-		if !strings.HasPrefix(request.Options.MaskRule, "data.") {
+		if strings.HasPrefix(request.Options.MaskRule, "data.") {
+			maskRuleRef, err = ast.ParseRef(request.Options.MaskRule)
+		} else {
 			// If the mask_rule is not a data ref try adding package prefix from URL path.
 			dataFiltersRuleRef, _ := decodedPathToDataRef(urlPath)
-			maskPath = dataFiltersRuleRef[:len(dataFiltersRuleRef)-1].String() + "." + request.Options.MaskRule
+			maskRuleRef, err = relativeMaskRuleRef(dataFiltersRuleRef[:len(dataFiltersRuleRef)-1], request.Options.MaskRule)
 		}
-		maskRuleRef, err = ast.ParseRef(maskPath)
+		if errors.Is(err, errRelativeMaskRule) {
+			return nil, nil, types.NewErrorV1(types.CodeInvalidParameter, "invalid mask_rule: %v", err)
+		}
 		if err != nil {
 			hint := compile.FuzzyRuleNameMatchHint(comp, request.Options.MaskRule)
 			return nil, nil, types.NewErrorV1(types.CodeInvalidParameter, "error(s) occurred while parsing mask_rule name: %s", hint)
